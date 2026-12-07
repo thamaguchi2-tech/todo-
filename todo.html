@@ -335,6 +335,13 @@
     .clear-btn:hover { background: #fff0f0; }
     .clear-btn:disabled { color: #ddd; cursor: default; }
     .clear-btn:disabled:hover { background: none; }
+    .reset-pri-btn { color: #888; }
+    .reset-pri-btn:hover { background: #f2f2f2; }
+    #undoToast {
+      position: fixed; left: 50%; bottom: 24px; transform: translateX(-50%);
+      background: #333; color: #fff; font-size: 0.85rem; padding: 8px 16px;
+      border-radius: 8px; z-index: 9999; display: none; pointer-events: none;
+    }
 
     .section-header {
       display: flex;
@@ -597,6 +604,7 @@
 <body>
 
 <div id="syncError"></div>
+<div id="undoToast"></div>
 
 <!-- ログイン画面 -->
 <div id="loginScreen">
@@ -630,7 +638,7 @@
     </div>
     <button class="logout-btn" id="logoutBtn">↩ ログアウト</button>
     <div class="folder-input-box" id="folderInputBox">
-      <input type="text" id="folderNameInput" placeholder="フォルダ名... (Shift+Enter)" maxlength="30">
+      <input type="text" id="folderNameInput" placeholder="フォルダ名... (⌘+Enter)" maxlength="30">
       <div class="btn-row">
         <button class="ok" onclick="confirmAddFolder()">作成</button>
       </div>
@@ -654,7 +662,7 @@
 
     <div class="input-area" id="inputArea">
       <div class="input-row" style="display:flex;gap:6px">
-        <input type="text" id="todoInput" placeholder="タスクを入力..." maxlength="100" style="flex:1">
+        <input type="text" id="todoInput" placeholder="タスクを入力... (⌘+Enter)" maxlength="100" style="flex:1">
         <button onclick="addTodo()" style="padding:9px 14px;background:#4f6ef7;color:#fff;border:none;border-radius:8px;font-size:0.9rem;cursor:pointer;white-space:nowrap;flex-shrink:0">追加</button>
       </div>
       <div class="input-meta">
@@ -677,7 +685,10 @@
 
     <div class="statusbar">
       <span class="stats" id="stats"></span>
-      <button class="clear-btn" id="clearBtn" onclick="clearDone()">完了済みをアーカイブ</button>
+      <span>
+        <button class="clear-btn reset-pri-btn" id="resetPriBtn" onclick="resetDonePriority()">完了済みの優先度をなしに</button>
+        <button class="clear-btn" id="clearBtn" onclick="clearDone()">完了済みをアーカイブ</button>
+      </span>
     </div>
 
     <ul id="todoList"></ul>
@@ -1022,6 +1033,7 @@
     document.getElementById('inputArea').style.display  = isArchive ? 'none' : '';
     document.getElementById('filterBar').style.display  = isArchive ? 'none' : '';
     document.getElementById('clearBtn').style.display   = isArchive ? 'none' : '';
+    document.getElementById('resetPriBtn').style.display = isArchive ? 'none' : '';
     document.getElementById('stats').style.display      = isArchive ? 'none' : '';
     renderFolderSummary();
   }
@@ -1060,10 +1072,10 @@
       });
     } else if (folderSummarySort === 'priority') {
       rows.sort((a, b) =>
-        b.priorityScore - a.priorityScore ||
         b.counts.today - a.counts.today ||
         b.counts.high - a.counts.high ||
         b.counts.mid - a.counts.mid ||
+        b.counts.low - a.counts.low ||
         b.total - a.total ||
         a.folder.localeCompare(b.folder, 'ja')
       );
@@ -1254,7 +1266,10 @@
       render();
     };
     input.addEventListener('keydown', e => {
-      if (e.key === 'Enter') { e.preventDefault(); commit(); }
+      if (e.key === 'Enter') {
+        e.preventDefault();
+        if ((e.metaKey || e.ctrlKey) && !e.isComposing) commit();
+      }
       if (e.key === 'Escape') { done = true; render(); }
     });
     input.addEventListener('blur', () => setTimeout(commit, 80));
@@ -1315,7 +1330,10 @@
   }
 
   document.getElementById('folderNameInput').addEventListener('keydown', e => {
-    if (e.key === 'Enter' && e.shiftKey) confirmAddFolder();
+    if (e.key === 'Enter') {
+      e.preventDefault();
+      if ((e.metaKey || e.ctrlKey) && !e.isComposing) confirmAddFolder();
+    }
     if (e.key === 'Escape') cancelAddFolder();
   });
 
@@ -1364,6 +1382,8 @@
     const doneCount = scope.filter(t => t.done).length;
     stats.textContent = scope.length ? `${doneCount} / ${scope.length} 完了` : '';
     clearBtn.disabled = doneCount === 0;
+    document.getElementById('resetPriBtn').disabled =
+      !scope.some(t => t.done && (t.priority || 'none') !== 'none');
 
     const items = visibleTodos();
     if (items.length === 0) {
@@ -1578,7 +1598,11 @@
 
     const cb = document.createElement('input');
     cb.type = 'checkbox'; cb.checked = todo.done;
-    cb.onchange = () => { todos[realIdx].done = !todos[realIdx].done; render(); };
+    cb.onchange = () => {
+      todos[realIdx].done = !todos[realIdx].done;
+      if (todos[realIdx].done) todos[realIdx].priority = 'none';
+      render();
+    };
 
     const label = document.createElement('span');
     label.className = 'label';
@@ -1589,7 +1613,7 @@
     const hint = document.createElement('span');
     hint.className = 'edit-hint';
     hint.style.display = 'none';
-    hint.textContent = 'Enter保存 / Esc取消';
+    hint.textContent = '⌘+Enter保存 / Esc取消';
 
     const moveSel = document.createElement('select');
     moveSel.className = 'move-sel';
@@ -1674,10 +1698,19 @@
     input.value = todos[idx].text; input.maxLength = 100;
     label.style.display = 'none'; hint.style.display = ''; del.style.display = 'none';
     li.insertBefore(input, hint); input.focus(); input.select();
-    const commit = () => { const v = input.value.trim(); if (v) todos[idx].text = v; render(); };
+    let finished = false;
+    const commit = () => {
+      if (finished) return; finished = true;
+      const v = input.value.trim();
+      if (v && v !== todos[idx].text) { pushUndo('タスク名の変更'); todos[idx].text = v; }
+      render();
+    };
     input.addEventListener('keydown', e => {
-      if (e.key === 'Enter') commit();
-      if (e.key === 'Escape') render();
+      if (e.key === 'Enter') {
+        e.preventDefault();
+        if ((e.metaKey || e.ctrlKey) && !e.isComposing) commit();
+      }
+      if (e.key === 'Escape') { finished = true; render(); }
     });
     input.addEventListener('blur', commit);
   }
@@ -1726,6 +1759,44 @@
     render();
   }
 
+  /* ── 元に戻す（⌘+Z / Ctrl+Z） ── */
+  let undoStack = [];
+  function pushUndo(label) {
+    undoStack.push({ label, todos: JSON.parse(JSON.stringify(todos)) });
+    if (undoStack.length > 20) undoStack.shift();
+  }
+  function showToast(msg) {
+    const el = document.getElementById('undoToast');
+    el.textContent = msg; el.style.display = 'block';
+    clearTimeout(showToast.timer);
+    showToast.timer = setTimeout(() => { el.style.display = 'none'; }, 2500);
+  }
+  function undoLast() {
+    const last = undoStack.pop();
+    if (!last) return false;
+    todos = last.todos;
+    render();
+    showToast(`元に戻しました（${last.label}）`);
+    return true;
+  }
+  document.addEventListener('keydown', e => {
+    if (!(e.metaKey || e.ctrlKey) || e.shiftKey || e.key.toLowerCase() !== 'z') return;
+    // 入力欄の中ではブラウザ標準の「元に戻す」を使う
+    if (e.target.matches('input, textarea, select, [contenteditable="true"]')) return;
+    if (undoLast()) e.preventDefault();
+  });
+
+  /* ── 完了済みの優先度を一括で「なし」に ── */
+  function resetDonePriority() {
+    const scope = activeFolder === 'all' ? null : activeFolder;
+    const targets = todos.filter(t => t.done && (t.priority || 'none') !== 'none' && (!scope || t.folder === scope));
+    if (targets.length === 0) return;
+    pushUndo('優先度の一括変更');
+    targets.forEach(t => { t.priority = 'none'; });
+    render();
+    showToast(`${targets.length}件の優先度を「なし」にしました（⌘+Zで戻せます）`);
+  }
+
   /* ── 完了済みをアーカイブ ── */
   function clearDone() {
     const today = new Date().toISOString().slice(0, 10);
@@ -1742,6 +1813,7 @@
   window.confirmAddFolder   = confirmAddFolder;
   window.setFilter          = setFilter;
   window.clearDone          = clearDone;
+  window.resetDonePriority  = resetDonePriority;
   window.addTodo            = addTodo;
   window.downloadBackup     = downloadBackup;
   window.restoreLatestLocalBackup = restoreLatestLocalBackup;
@@ -1755,14 +1827,16 @@
   });
 
   document.getElementById('todoInput').addEventListener('keydown', e => {
-    if (e.key === 'Enter' && e.shiftKey) { e.preventDefault(); addTodo(); }
-    else if (e.key === 'Enter') e.preventDefault();
+    if (e.key === 'Enter') {
+      e.preventDefault();
+      if ((e.metaKey || e.ctrlKey) && !e.isComposing) addTodo();
+    }
   });
   document.getElementById('taskFolderSelect').addEventListener('keydown', e => {
-    if (e.key === 'Enter' && e.shiftKey) { e.preventDefault(); addTodo(); }
+    if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) { e.preventDefault(); addTodo(); }
   });
   document.getElementById('taskPrioritySelect').addEventListener('keydown', e => {
-    if (e.key === 'Enter' && e.shiftKey) { e.preventDefault(); addTodo(); }
+    if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) { e.preventDefault(); addTodo(); }
   });
 
   document.addEventListener('keydown', e => {
@@ -1800,7 +1874,10 @@
         applyingRemoteSnapshot = true;
         if (snap.exists()) {
           const data = snap.data();
+          const sigBefore = dataSignature(dataObject());
           applyData(data);
+          // 別の端末で変更が入ったら、古い「元に戻す」履歴は使えないので消す
+          if (dataSignature(dataObject()) !== sigBefore) undoStack = [];
           if (hasUsefulData(dataObject())) storeLocalBackup('remote-snapshot');
           lastSavedData = dataSignature(dataObject());
           lastSavedHadUsefulData = hasUsefulData(dataObject());
@@ -1823,6 +1900,7 @@
       currentUserId = '';
       remoteLoaded = false;
       folders = [UNCATEGORIZED]; todos = []; archivedTodos = []; archivedFolders = [];
+      undoStack = [];
       hideSyncError();
       if (unsubSnap) { unsubSnap(); unsubSnap = null; }
     }
